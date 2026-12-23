@@ -171,7 +171,7 @@ table('monthly', [['month', 'Month', '', v => esc(String(v).slice(0, 7))], ['cit
                   ['days_over_who', 'Days over WHO', 'n'], ['pct_days_over_who', '% over WHO', 'n', f1], ['avg_pm25', 'Avg PM2.5', 'n', f1]],
       [...DATA.who_monthly].reverse());
 document.getElementById('foot').textContent =
-  `Generated ${DATA.generated_at}, run ${DATA.run_id}. Sources: OpenAQ archive on the Registry of Open Data on AWS, NOAA Global Surface Summary of the Day.`;
+  `Generated ${DATA.generated_at}, run ${DATA.run_id}. Sources: OpenAQ archive on the Registry of Open Data on AWS, Open-Meteo historical weather API (ERA5, CC BY 4.0).`;
 </script>
 </body>
 </html>

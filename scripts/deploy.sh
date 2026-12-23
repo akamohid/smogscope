@@ -120,5 +120,8 @@ else
   aws scheduler create-schedule "${SCHED_ARGS[@]}" >/dev/null; echo "created smogscope-nightly"
 fi
 
+say "9. Live alerts (Kafka batches in raw/stream/ rebuild the dashboard)"
+BUCKET="$BUCKET" ./scripts/live_alerts.sh
+
 say "Done. Backfill and first run:"
 echo "  ./scripts/run_pipeline.sh 2025-06-15 $(date -u +%F)"

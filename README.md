@@ -140,6 +140,18 @@ Everything runs on free tiers. You need an AWS account on the Free plan with a b
    ```
    Paste it into the `source_url` widget, or upload the file into the `curated_drop` volume, then **Run all**.
 
+### Live alerts on the dashboard
+
+`scripts/live_alerts.sh` (also run by `deploy.sh`) connects S3 to the dashboard Lambda: every batch the Kafka consumer writes to `raw/stream/` rebuilds the page within seconds. The "Air quality alerts" panel at the top then shows, for each city:
+
+* the current rolling 1 hour PM2.5 from the live feed (or the latest daily average when the feed has been off for 6 hours)
+* a level based on WHO limits: Within guideline (under 15), Moderate (15+), High (37.5+), Very high (75+), Severe (150+, our spike rule)
+* a spike alert when the rolling average stayed above 150 for 3 readings in a row
+* what people and the health office should do at that level
+* a next-day outlook: a rule of thumb from the lag analysis (calm air plus high smog today usually means a bad tomorrow), not a forecast model
+
+To show it live: start Kafka, run `python consumer.py --sink s3 --bucket smogscope-dl-455977 --flush-seconds 15`, then `python producer.py --hours 2 --speed 30`, and reload the dashboard after about 30 seconds.
+
 ## 5. Results from the first full run (22 December 2026)
 
 Backfill window 15 June 2025 to 22 December 2026. The nightly schedule then ran by itself at 02:00 PKT.

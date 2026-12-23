@@ -57,11 +57,47 @@ def run_query(sql):
             return rows
 
 
+LIVE_SQL = """
+WITH s AS (
+  SELECT city, rolling_1h, spike, event_time,
+         regexp_extract("$path", 'batch-([0-9]{{8}}T[0-9]{{6}})', 1) AS batch
+  FROM smogscope_db.stream_events
+  WHERE dt IN ('{today}', '{yesterday}')
+)
+SELECT city,
+       round(max_by(rolling_1h, batch || event_time), 1) AS now_1h,
+       round(max(rolling_1h), 1) AS peak_1h,
+       sum(CASE WHEN spike THEN 1 ELSE 0 END) AS spike_events,
+       count(*) AS events,
+       max(event_time) AS last_reading,
+       max(batch) AS last_batch_utc
+FROM s
+WHERE batch IS NOT NULL
+  AND date_parse(batch, '%Y%m%dT%H%i%s') >= localtimestamp - INTERVAL '{hours}' HOUR
+GROUP BY city
+ORDER BY city
+"""
+
+
+def live_status(hours=6):
+    """Latest Kafka readings that landed in raw/stream/ in the last few hours (empty if the feed is off)."""
+    now = dt.datetime.utcnow()
+    sql = LIVE_SQL.format(today=f"{now:%Y-%m-%d}", yesterday=f"{now - dt.timedelta(days=1):%Y-%m-%d}", hours=hours)
+    try:
+        return run_query(sql)
+    except Exception as exc:  # the dashboard still publishes without the live panel
+        print(f"live query skipped: {exc}")
+        return []
+
+
 def handler(event, context):
     event = event or {}
+    from_stream = bool(event.get("Records"))   # S3 event from a new Kafka batch
     data = {k: run_query(q) for k, q in QUERIES.items()}
+    data["live"] = live_status()
+    data["live_window_hours"] = 6
     data["generated_at"] = dt.datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC")
-    data["run_id"] = event.get("run_id", "manual")
+    data["run_id"] = "live feed update" if from_stream else event.get("run_id", "manual")
 
     here = os.path.dirname(__file__)
     template = open(os.path.join(here, "dashboard_template.html"), encoding="utf-8").read()
@@ -76,6 +112,6 @@ def handler(event, context):
     s3.put_object(Bucket=BUCKET, Key="dashboard/data.json", Body=json.dumps(data, indent=1).encode(),
                   ContentType="application/json")
     summary = {"rows_daily": len(data["daily"]), "dq_failing": data["dq_checks"][0]["failing_checks"] if data["dq_checks"] else None,
-               "key": "dashboard/index.html"}
+               "live_cities": len(data["live"]), "key": "dashboard/index.html"}
     print(json.dumps(summary))
     return summary

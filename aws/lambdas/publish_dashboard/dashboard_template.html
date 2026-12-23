@@ -48,6 +48,22 @@
   th { color: var(--text-secondary); font-weight: 600; }
   td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
   .scroll { max-height: 300px; overflow: auto; }
+  .alerts { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 16px; margin-bottom: 20px; }
+  .alert { background: var(--surface-1); border: 1px solid var(--border); border-left: 8px solid var(--lvl); border-radius: 14px; padding: 16px 20px; }
+  .alert .top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+  .alert .city { font-size: 13px; color: var(--text-secondary); display: flex; align-items: center; gap: 8px; }
+  .alert .city i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+  .alert .level { display: inline-flex; align-items: center; gap: 6px; font-weight: 800; font-size: 13px; padding: 5px 12px; border-radius: 999px; background: var(--lvl); color: #fff; }
+  .alert .value { font-size: 34px; font-weight: 800; margin-top: 8px; }
+  .alert .value small { font-size: 14px; font-weight: 600; color: var(--text-secondary); }
+  .alert .src { font-size: 12.5px; color: var(--text-secondary); margin-top: 2px; }
+  .alert .spike { margin-top: 10px; font-size: 13.5px; font-weight: 700; color: var(--lvl); }
+  .alert ul { margin: 10px 0 0; padding-left: 18px; font-size: 13.5px; line-height: 1.5; }
+  .alert .outlook { margin-top: 10px; font-size: 13px; color: var(--text-secondary); border-top: 1px solid var(--border); padding-top: 8px; }
+  .lvl-severe { --lvl: #b3261e; } .lvl-vhigh { --lvl: #d4520f; } .lvl-high { --lvl: #b7791f; } .lvl-moderate { --lvl: #7c6f1c; } .lvl-ok { --lvl: #1d7a3a; }
+  .alerts-head { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 8px; margin: 0 0 10px; }
+  .alerts-head h2 { font-size: 16px; margin: 0; }
+  .alerts-head p { font-size: 12.5px; color: var(--text-secondary); margin: 0; }
   footer { font-size: 12px; color: var(--text-secondary); margin-top: 20px; }
 </style>
 </head>
@@ -61,6 +77,8 @@
   <div id="badge" class="badge"></div>
 </header>
 <main>
+  <div class="alerts-head"><h2>Air quality alerts</h2><p id="alerts-note"></p></div>
+  <div class="alerts" id="alerts"></div>
   <div class="tiles" id="tiles"></div>
 
   <div class="card">
@@ -106,6 +124,60 @@ const ok = dq.failing_checks === '0';
 document.getElementById('badge').innerHTML = ok
   ? `<svg viewBox="0 0 24 24" fill="none" stroke="${css('--good')}" stroke-width="3"><path d="m5 12 4 4 10-10"/></svg><span>Data checks passed</span>`
   : `<svg viewBox="0 0 24 24" fill="none" stroke="${css('--critical')}" stroke-width="3"><path d="M12 7v6M12 17h.01"/></svg><span>${esc(dq.failing_checks)} data checks failing</span>`;
+
+// air quality alerts: live Kafka feed when it ran in the last few hours, otherwise the latest daily average
+const LEVELS = [
+  { min: 150, cls: 'severe', name: 'Severe', icon: '!!', todo: [
+      'Stay indoors with windows and doors shut',
+      'Wear an N95 or KN95 mask if you have to go out',
+      'Cancel outdoor sport, school assemblies and outdoor work',
+      'Run an air purifier if you have one; check on elderly neighbours',
+      'Health office: issue a public smog warning now'] },
+  { min: 75, cls: 'vhigh', name: 'Very high', icon: '!', todo: [
+      'Children, older people and anyone with asthma or heart disease should stay indoors',
+      'Everyone else: cut outdoor exercise and wear a mask outside',
+      'Keep windows closed during the morning and evening peaks',
+      'Health office: issue a smog advisory'] },
+  { min: 37.5, cls: 'high', name: 'High', icon: '!', todo: [
+      'Sensitive groups should avoid long or hard activity outdoors',
+      'Keep windows closed at peak traffic hours'] },
+  { min: 15, cls: 'moderate', name: 'Moderate', icon: 'i', todo: [
+      'Above the WHO guideline: sensitive groups should take it easy outdoors'] },
+  { min: -1, cls: 'ok', name: 'Within WHO guideline', icon: '✓', todo: ['No action needed'] }];
+const levelFor = v => LEVELS.find(l => Number(v) >= l.min);
+const pkt = s => { if (!s) return ''; const m = s.match(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})$/);
+  const d = m ? new Date(Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6])) : new Date(s);
+  return d.toLocaleString('en-GB', { timeZone: 'Asia/Karachi', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) + ' PKT'; };
+const live = DATA.live || [];
+let alerts = '';
+for (const c of ['Lahore', 'Karachi']) {
+  const L = live.find(r => r.city === c);
+  const hist = DATA.daily.filter(r => r.city === c && r.low_coverage !== 'true' && r.pm25_avg != null);
+  const last = hist[hist.length - 1];
+  if (!L && !last) continue;
+  const v = L ? Number(L.now_1h) : Number(last.pm25_avg);
+  const lv = levelFor(v);
+  const src = L ? `Rolling 1 hour average from the live feed, last batch ${esc(pkt(L.last_batch_utc))}`
+                : `Latest daily average, ${esc(last.d)} (live feed not running)`;
+  const spike = L && Number(L.spike_events) > 0
+    ? `<div class="spike">Spike alert: above 150 µg/m³ for 3 readings in a row. ${esc(L.spike_events)} of ${esc(L.events)} readings flagged, peak ${f1(L.peak_1h)}.</div>` : '';
+  let outlook = '';
+  if (last) {
+    const p = Number(last.pm25_avg), w = Number(last.wind_knots);
+    outlook = p >= 75 && w < 3 ? `Tomorrow: likely just as bad. ${esc(last.d)} was ${f1(p)} µg/m³ with calm air (${f1(w)} kn), and calm, smoggy days usually carry over.`
+            : p >= 75 ? `Tomorrow: likely still high. ${esc(last.d)} was ${f1(p)} µg/m³; wind of ${f1(w)} kn may clear some of it.`
+            : `Tomorrow: likely similar to ${esc(last.d)} (${f1(p)} µg/m³).`;
+    outlook += ' Rule of thumb from our lag analysis, not a forecast model.';
+  }
+  alerts += `<div class="alert lvl-${lv.cls}"><div class="top"><div><div class="city"><i style="background:${css(CITY[c])}"></i>${c}</div>
+    <div class="value">${f1(v)} <small>µg/m³ PM2.5, ${(v / 15).toFixed(1)}x the WHO guideline</small></div><div class="src">${src}</div></div>
+    <span class="level">${lv.icon} ${lv.name}</span></div>${spike}
+    <ul>${lv.todo.map(t => `<li>${esc(t)}</li>`).join('')}</ul><div class="outlook">${outlook}</div></div>`;
+}
+document.getElementById('alerts').innerHTML = alerts;
+document.getElementById('alerts-note').textContent = live.length
+  ? `Live feed active in the last ${DATA.live_window_hours} hours. Levels use WHO limits: 15 guideline, 37.5 and 75 interim targets, 150 spike rule.`
+  : 'No live feed in the last few hours, showing the latest daily average. Levels use WHO limits: 15 guideline, 37.5 and 75 interim targets, 150 spike rule.';
 
 // tiles
 const daily = DATA.daily.filter(r => r.low_coverage !== 'true' && r.pm25_avg != null);

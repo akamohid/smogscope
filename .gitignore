@@ -1,0 +1,13 @@
+# secrets and local credentials never go in the repo
+.env
+*.pem
+*.key
+.aws/
+.databrickscfg
+credentials*
+# build and local output
+__pycache__/
+*.zip
+kafka/stream_out/
+aws/lambdas/publish_dashboard/chart.umd.js
+.DS_Store

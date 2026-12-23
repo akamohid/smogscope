@@ -1,0 +1,156 @@
+{
+  "Comment": "SmogScope nightly pipeline: ingest, clean and validate, build curated snapshot with Athena, run the data quality gate, publish the dashboard.",
+  "StartAt": "Init",
+  "States": {
+    "Init": {
+      "Type": "Pass",
+      "Parameters": {
+        "window.$": "$",
+        "run_date.$": "States.ArrayGetItem(States.StringSplit($$.Execution.StartTime, 'T'), 0)"
+      },
+      "Next": "Ingest"
+    },
+    "Ingest": {
+      "Type": "Parallel",
+      "Branches": [
+        {
+          "StartAt": "IngestOpenAQ",
+          "States": {
+            "IngestOpenAQ": {
+              "Type": "Task",
+              "Resource": "arn:aws:states:::lambda:invoke",
+              "Parameters": {"FunctionName": "smogscope-ingest-openaq", "Payload": {"window.$": "$.window"}},
+              "ResultSelector": {"result.$": "$.Payload"},
+              "Retry": [{"ErrorEquals": ["Lambda.ServiceException", "Lambda.TooManyRequestsException", "Lambda.SdkClientException"], "MaxAttempts": 3, "IntervalSeconds": 5, "BackoffRate": 2}],
+              "End": true
+            }
+          }
+        },
+        {
+          "StartAt": "IngestWeather",
+          "States": {
+            "IngestWeather": {
+              "Type": "Task",
+              "Resource": "arn:aws:states:::lambda:invoke",
+              "Parameters": {"FunctionName": "smogscope-ingest-weather", "Payload": {"window.$": "$.window"}},
+              "ResultSelector": {"result.$": "$.Payload"},
+              "Retry": [{"ErrorEquals": ["Lambda.ServiceException", "Lambda.TooManyRequestsException", "Lambda.SdkClientException"], "MaxAttempts": 3, "IntervalSeconds": 5, "BackoffRate": 2}],
+              "End": true
+            }
+          }
+        }
+      ],
+      "ResultPath": "$.ingest",
+      "Catch": [{"ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "NotifyError"}],
+      "Next": "CleanValidate"
+    },
+    "CleanValidate": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "smogscope-clean-validate",
+        "Payload": {"window.$": "$.window", "run_date.$": "$.run_date", "run_id.$": "$$.Execution.Name"}
+      },
+      "ResultSelector": {
+        "dq_ok.$": "$.Payload.dq_ok",
+        "max_reject_rate.$": "$.Payload.max_reject_rate",
+        "reconciled.$": "$.Payload.reconciled",
+        "logs.$": "$.Payload.logs"
+      },
+      "ResultPath": "$.clean",
+      "Retry": [{"ErrorEquals": ["Lambda.ServiceException", "Lambda.TooManyRequestsException", "Lambda.SdkClientException"], "MaxAttempts": 2, "IntervalSeconds": 5, "BackoffRate": 2}],
+      "Catch": [{"ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "NotifyError"}],
+      "Next": "RowLevelGate"
+    },
+    "RowLevelGate": {
+      "Type": "Choice",
+      "Choices": [{"Variable": "$.clean.dq_ok", "BooleanEquals": true, "Next": "BuildCurated"}],
+      "Default": "NotifyRowLevelFail"
+    },
+    "NotifyRowLevelFail": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::sns:publish",
+      "Parameters": {
+        "TopicArn": "arn:aws:sns:${REGION}:${ACCOUNT}:smogscope-alerts",
+        "Subject": "SmogScope: data quality gate failed",
+        "Message.$": "States.Format('Run {} on {} stopped before the curated step. Highest reject rate was {} (limit 0.05) or the row counts did not reconcile. Check quarantine/ and the dq_run_log table.', $$.Execution.Name, $.run_date, $.clean.max_reject_rate)"
+      },
+      "ResultPath": null,
+      "Next": "Failed"
+    },
+    "BuildCurated": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::athena:startQueryExecution.sync",
+      "Parameters": {
+        "WorkGroup": "smogscope",
+        "QueryString.$": "States.Format('UNLOAD (SELECT * FROM smogscope_db.vw_city_daily_build) TO \\'s3://${BUCKET}/curated/city_daily/snapshot_date={}/\\' WITH (format = \\'PARQUET\\', compression = \\'SNAPPY\\')', $.run_date)"
+      },
+      "ResultSelector": {"query_id.$": "$.QueryExecution.QueryExecutionId", "state.$": "$.QueryExecution.Status.State"},
+      "ResultPath": "$.curated",
+      "Catch": [{"ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "NotifyError"}],
+      "Next": "RunDQChecks"
+    },
+    "RunDQChecks": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::athena:startQueryExecution.sync",
+      "Parameters": {"WorkGroup": "smogscope", "QueryString": "SELECT * FROM smogscope_db.vw_dq_checks"},
+      "ResultSelector": {"query_id.$": "$.QueryExecution.QueryExecutionId"},
+      "ResultPath": "$.dq_query",
+      "Catch": [{"ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "NotifyError"}],
+      "Next": "GetDQResults"
+    },
+    "GetDQResults": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::athena:getQueryResults",
+      "Parameters": {"QueryExecutionId.$": "$.dq_query.query_id"},
+      "ResultSelector": {
+        "failing_checks.$": "$.ResultSet.Rows[1].Data[0].VarCharValue",
+        "rows_total.$": "$.ResultSet.Rows[1].Data[1].VarCharValue",
+        "duplicate_keys.$": "$.ResultSet.Rows[1].Data[2].VarCharValue",
+        "null_keys.$": "$.ResultSet.Rows[1].Data[3].VarCharValue",
+        "pm25_out_of_range.$": "$.ResultSet.Rows[1].Data[4].VarCharValue"
+      },
+      "ResultPath": "$.dq_checks",
+      "Catch": [{"ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "NotifyError"}],
+      "Next": "CuratedGate"
+    },
+    "CuratedGate": {
+      "Type": "Choice",
+      "Choices": [{"Variable": "$.dq_checks.failing_checks", "StringEquals": "0", "Next": "PublishDashboard"}],
+      "Default": "NotifyCuratedFail"
+    },
+    "NotifyCuratedFail": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::sns:publish",
+      "Parameters": {
+        "TopicArn": "arn:aws:sns:${REGION}:${ACCOUNT}:smogscope-alerts",
+        "Subject": "SmogScope: curated checks failed",
+        "Message.$": "States.Format('Run {}: {} curated checks failed (rows {}, duplicate keys {}, null keys {}, PM2.5 out of range {}). Run SELECT * FROM smogscope_db.vw_dq_checks for details.', $$.Execution.Name, $.dq_checks.failing_checks, $.dq_checks.rows_total, $.dq_checks.duplicate_keys, $.dq_checks.null_keys, $.dq_checks.pm25_out_of_range)"
+      },
+      "ResultPath": null,
+      "Next": "Failed"
+    },
+    "PublishDashboard": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {"FunctionName": "smogscope-publish-dashboard", "Payload": {"run_date.$": "$.run_date", "run_id.$": "$$.Execution.Name"}},
+      "ResultSelector": {"result.$": "$.Payload"},
+      "ResultPath": "$.dashboard",
+      "Catch": [{"ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "NotifyError"}],
+      "Next": "Done"
+    },
+    "NotifyError": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::sns:publish",
+      "Parameters": {
+        "TopicArn": "arn:aws:sns:${REGION}:${ACCOUNT}:smogscope-alerts",
+        "Subject": "SmogScope: pipeline error",
+        "Message.$": "States.Format('Run {} failed with {}: {}', $$.Execution.Name, $.error.Error, $.error.Cause)"
+      },
+      "ResultPath": null,
+      "Next": "Failed"
+    },
+    "Failed": {"Type": "Fail", "Error": "SmogScopeRunFailed", "Cause": "See the SNS email and the execution history."},
+    "Done": {"Type": "Succeed"}
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {"Sid": "InvokeLambdas", "Effect": "Allow", "Action": "lambda:InvokeFunction",
+     "Resource": ["arn:aws:lambda:${REGION}:${ACCOUNT}:function:smogscope-*", "arn:aws:lambda:${REGION}:${ACCOUNT}:function:smogscope-*:*"]},
+    {"Sid": "Athena", "Effect": "Allow", "Action": ["athena:StartQueryExecution", "athena:StopQueryExecution", "athena:GetQueryExecution", "athena:GetQueryResults", "athena:GetWorkGroup"],
+     "Resource": "arn:aws:athena:${REGION}:${ACCOUNT}:workgroup/smogscope"},
+    {"Sid": "GlueCatalogRead", "Effect": "Allow", "Action": ["glue:GetDatabase", "glue:GetTable", "glue:GetTables", "glue:GetPartition", "glue:GetPartitions"],
+     "Resource": ["arn:aws:glue:${REGION}:${ACCOUNT}:catalog", "arn:aws:glue:${REGION}:${ACCOUNT}:database/smogscope_db", "arn:aws:glue:${REGION}:${ACCOUNT}:table/smogscope_db/*"]},
+    {"Sid": "ProjectBucket", "Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject", "s3:ListBucket", "s3:GetBucketLocation", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"],
+     "Resource": ["arn:aws:s3:::${BUCKET}", "arn:aws:s3:::${BUCKET}/*"]},
+    {"Sid": "Alerts", "Effect": "Allow", "Action": "sns:Publish", "Resource": "arn:aws:sns:${REGION}:${ACCOUNT}:smogscope-alerts"},
+    {"Sid": "SyncPolling", "Effect": "Allow", "Action": ["events:PutTargets", "events:PutRule", "events:DescribeRule"],
+     "Resource": "arn:aws:events:${REGION}:${ACCOUNT}:rule/StepFunctions*"}
+  ]
+}

@@ -1,0 +1,2 @@
+confluent-kafka>=2.4
+boto3>=1.34

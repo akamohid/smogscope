@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SmogScope dashboard</title>
+<!--__CHARTJS__-->
+<style>
+  .viz-root {
+    color-scheme: light;
+    --page: #f4f6fa; --surface-1: #ffffff; --border: #e3e7ee;
+    --text-primary: #191919; --text-secondary: #666666; --grid: #eceff3;
+    --series-1: #257de0; --series-2: #f47230; --ref: #8a8f98;
+    --good: #0a7a32; --critical: #c62828; --header: #0f1e3d;
+  }
+  @media (prefers-color-scheme: dark) {
+    .viz-root {
+      color-scheme: dark;
+      --page: #111318; --surface-1: #191919; --border: #2c2f36;
+      --text-primary: #efefef; --text-secondary: #9c9c9c; --grid: #2a2d33;
+      --series-1: #338ced; --series-2: #e76624; --ref: #8a8f98;
+      --good: #34c26b; --critical: #ff6b6b; --header: #0b1428;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  .viz-root { font-family: Inter, "Segoe UI", system-ui, sans-serif; background: var(--page); color: var(--text-primary); min-height: 100vh; }
+  header { background: var(--header); color: #fff; padding: 22px 32px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
+  header h1 { margin: 0; font-size: 26px; letter-spacing: -0.3px; }
+  header h1 span { color: #ffb547; }
+  header p { margin: 4px 0 0; opacity: .8; font-size: 14px; }
+  .badge { display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 999px; font-weight: 700; font-size: 14px; background: #ffffff1a; }
+  .badge svg { width: 18px; height: 18px; }
+  main { padding: 24px 32px 40px; max-width: 1280px; margin: 0 auto; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-bottom: 20px; }
+  .tile, .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 14px; padding: 16px 18px; }
+  .tile .label { font-size: 13px; color: var(--text-secondary); display: flex; align-items: center; gap: 8px; }
+  .tile .label i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+  .tile .value { font-size: 30px; font-weight: 800; margin-top: 6px; }
+  .tile .sub { font-size: 12.5px; color: var(--text-secondary); margin-top: 2px; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 16px; }
+  @media (max-width: 900px) { .grid2 { grid-template-columns: 1fr; } }
+  .card h2 { font-size: 16px; margin: 0 0 4px; }
+  .card .note { font-size: 12.5px; color: var(--text-secondary); margin: 0 0 12px; }
+  .chart-box { position: relative; height: 320px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); }
+  th { color: var(--text-secondary); font-weight: 600; }
+  td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+  .scroll { max-height: 300px; overflow: auto; }
+  footer { font-size: 12px; color: var(--text-secondary); margin-top: 20px; }
+</style>
+</head>
+<body>
+<div class="viz-root">
+<header>
+  <div>
+    <h1>Smog<span>Scope</span> dashboard</h1>
+    <p>Daily PM2.5 in Karachi and Lahore against local weather. Built by the AWS pipeline (S3, Lambda, Step Functions, Athena).</p>
+  </div>
+  <div id="badge" class="badge"></div>
+</header>
+<main>
+  <div class="tiles" id="tiles"></div>
+
+  <div class="card">
+    <h2>Daily PM2.5 by city</h2>
+    <p class="note">Daily average of hourly readings (PKT). Dashed line: WHO 24 hour guideline, 15 µg/m³. Days with fewer than 18 hours of data are left out.</p>
+    <div class="chart-box"><canvas id="daily"></canvas></div>
+  </div>
+
+  <div class="grid2">
+    <div class="card">
+      <h2>PM2.5 on calm vs windy days (Nov to Jan)</h2>
+      <p class="note">Average daily PM2.5 grouped by daily mean wind speed.</p>
+      <div class="chart-box"><canvas id="wind"></canvas></div>
+    </div>
+    <div class="card">
+      <h2>Does today's weather line up with tomorrow's smog?</h2>
+      <p class="note">Correlation between today's value and the next day's PM2.5. Negative means more of it today, less smog tomorrow.</p>
+      <table id="lag"></table>
+      <h2 style="margin-top:18px">Last pipeline run</h2>
+      <table id="dqrun"></table>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top:16px">
+    <h2>Days above the WHO guideline, by month</h2>
+    <p class="note">Table view of the monthly KPI.</p>
+    <div class="scroll"><table id="monthly"></table></div>
+  </div>
+  <footer id="foot"></footer>
+</main>
+</div>
+<script>
+const DATA = /*__DATA__*/null;
+const css = n => getComputedStyle(document.querySelector('.viz-root')).getPropertyValue(n).trim();
+const CITY = { Lahore: '--series-1', Karachi: '--series-2' };
+const f1 = v => v == null || v === '' ? '-' : Number(v).toFixed(1);
+const f2 = v => v == null || v === '' ? '-' : Number(v).toFixed(2);
+const esc = s => String(s ?? '').replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+
+// status badge: icon + label, never colour alone
+const dq = (DATA.dq_checks || [])[0] || {};
+const ok = dq.failing_checks === '0';
+document.getElementById('badge').innerHTML = ok
+  ? `<svg viewBox="0 0 24 24" fill="none" stroke="${css('--good')}" stroke-width="3"><path d="m5 12 4 4 10-10"/></svg><span>Data checks passed</span>`
+  : `<svg viewBox="0 0 24 24" fill="none" stroke="${css('--critical')}" stroke-width="3"><path d="M12 7v6M12 17h.01"/></svg><span>${esc(dq.failing_checks)} data checks failing</span>`;
+
+// tiles
+const daily = DATA.daily.filter(r => r.low_coverage !== 'true' && r.pm25_avg != null);
+const cities = ['Lahore', 'Karachi'].filter(c => daily.some(r => r.city === c));
+let tiles = '';
+for (const c of cities) {
+  const rows = daily.filter(r => r.city === c);
+  const last30 = rows.slice(-30);
+  const avg30 = last30.reduce((a, r) => a + Number(r.pm25_avg), 0) / last30.length;
+  const over = rows.filter(r => Number(r.pm25_avg) > 15).length;
+  const worst = rows.reduce((a, r) => Number(r.pm25_avg) > Number(a.pm25_avg) ? r : a, rows[0]);
+  const sw = `<i style="background:${css(CITY[c])}"></i>`;
+  tiles += `<div class="tile"><div class="label">${sw}${c}: last 30 days</div><div class="value">${f1(avg30)} <small style="font-size:14px">µg/m³</small></div><div class="sub">average PM2.5, ${(avg30 / 15).toFixed(1)}x the WHO guideline</div></div>`;
+  tiles += `<div class="tile"><div class="label">${sw}${c}: worst day</div><div class="value">${f1(worst.pm25_avg)}</div><div class="sub">${worst.d}, ${Math.round(100 * over / rows.length)}% of ${rows.length} days were above 15 µg/m³</div></div>`;
+}
+tiles += `<div class="tile"><div class="label">Curated city-days</div><div class="value">${esc(dq.rows_total)}</div><div class="sub">${esc(dq.duplicate_keys)} duplicates, ${esc(dq.null_keys)} null keys, ${esc(dq.days_without_weather)} days without weather</div></div>`;
+document.getElementById('tiles').innerHTML = tiles;
+
+// daily line chart
+Chart.defaults.font.family = 'Inter, "Segoe UI", system-ui, sans-serif';
+Chart.defaults.color = css('--text-secondary');
+const dates = [...new Set(daily.map(r => r.d))].sort();
+const series = cities.map(c => {
+  const m = Object.fromEntries(daily.filter(r => r.city === c).map(r => [r.d, Number(r.pm25_avg)]));
+  return { label: c, data: dates.map(d => m[d] ?? null), borderColor: css(CITY[c]), backgroundColor: css(CITY[c]),
+           borderWidth: 2, pointRadius: 0, pointHoverRadius: 5, spanGaps: false, tension: 0.15 };
+});
+series.push({ label: 'WHO guideline (15)', data: dates.map(() => 15), borderColor: css('--ref'), borderDash: [6, 5],
+              borderWidth: 1.5, pointRadius: 0, pointHoverRadius: 0 });
+const grid = { color: css('--grid') };
+new Chart(document.getElementById('daily'), {
+  type: 'line', data: { labels: dates, datasets: series },
+  options: { maintainAspectRatio: false, interaction: { mode: 'index', intersect: false },
+    scales: { x: { grid: { display: false }, ticks: { maxTicksLimit: 12 } },
+              y: { grid, beginAtZero: true, title: { display: true, text: 'PM2.5 (µg/m³)' } } },
+    plugins: { legend: { position: 'top', align: 'end', labels: { boxWidth: 12, boxHeight: 12 } },
+               tooltip: { callbacks: { label: c => `${c.dataset.label}: ${f1(c.parsed.y)} µg/m³` } } } }
+});
+
+// wind bands bar chart
+const bands = [...new Set(DATA.wind_bands.map(r => r.wind_band))].sort();
+new Chart(document.getElementById('wind'), {
+  type: 'bar',
+  data: { labels: bands.map(b => b.slice(2)), datasets: cities.map(c => ({
+    label: c, borderRadius: 4, borderSkipped: 'start', backgroundColor: css(CITY[c]), borderColor: css('--surface-1'), borderWidth: 2,
+    data: bands.map(b => { const r = DATA.wind_bands.find(x => x.city === c && x.wind_band === b); return r ? Number(r.avg_pm25) : null; }) })) },
+  options: { maintainAspectRatio: false, scales: { x: { grid: { display: false } }, y: { grid, beginAtZero: true, title: { display: true, text: 'avg PM2.5 (µg/m³)' } } },
+    plugins: { legend: { position: 'top', align: 'end', labels: { boxWidth: 12, boxHeight: 12 } },
+      tooltip: { callbacks: { label: c => { const r = DATA.wind_bands.find(x => x.city === c.dataset.label && x.wind_band === bands[c.dataIndex]);
+        return `${c.dataset.label}: ${f1(c.parsed.y)} µg/m³ over ${r ? r.days : 0} days`; } } } } }
+});
+
+// tables
+const table = (id, cols, rows) => {
+  document.getElementById(id).innerHTML = '<tr>' + cols.map(c => `<th class="${c[2] || ''}">${c[1]}</th>`).join('') + '</tr>' +
+    rows.map(r => '<tr>' + cols.map(c => `<td class="${c[2] || ''}">${c[3] ? c[3](r[c[0]]) : esc(r[c[0]])}</td>`).join('') + '</tr>').join('');
+};
+table('lag', [['city', 'City'], ['day_pairs', 'Day pairs', 'n'], ['corr_wind_vs_next_day_pm25', 'Wind today', 'n', f2],
+              ['corr_temp_vs_next_day_pm25', 'Temp today', 'n', f2], ['corr_today_vs_next_day_pm25', 'PM2.5 today', 'n', f2]], DATA.lag_corr);
+table('dqrun', [['source', 'Source'], ['rows_in', 'Rows in', 'n'], ['rows_clean', 'Clean', 'n'], ['rows_rejected', 'Rejected', 'n'],
+                ['reject_rate', 'Reject rate', 'n', v => (100 * Number(v)).toFixed(2) + '%'], ['reconciled', 'Reconciled']], DATA.dq_last_run);
+table('monthly', [['month', 'Month', '', v => esc(String(v).slice(0, 7))], ['city', 'City'], ['days_with_data', 'Days', 'n'],
+                  ['days_over_who', 'Days over WHO', 'n'], ['pct_days_over_who', '% over WHO', 'n', f1], ['avg_pm25', 'Avg PM2.5', 'n', f1]],
+      [...DATA.who_monthly].reverse());
+document.getElementById('foot').textContent =
+  `Generated ${DATA.generated_at}, run ${DATA.run_id}. Sources: OpenAQ archive on the Registry of Open Data on AWS, NOAA Global Surface Summary of the Day.`;
+</script>
+</body>
+</html>

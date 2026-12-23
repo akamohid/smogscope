@@ -1,0 +1,15 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {"Sid": "Logs", "Effect": "Allow", "Action": ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"],
+     "Resource": "arn:aws:logs:${REGION}:${ACCOUNT}:log-group:/aws/lambda/smogscope-*"},
+    {"Sid": "ReadPublicSources", "Effect": "Allow", "Action": ["s3:GetObject", "s3:ListBucket"],
+     "Resource": ["arn:aws:s3:::openaq-data-archive", "arn:aws:s3:::openaq-data-archive/*"]},
+    {"Sid": "ProjectBucket", "Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:ListBucket", "s3:GetBucketLocation", "s3:AbortMultipartUpload"],
+     "Resource": ["arn:aws:s3:::${BUCKET}", "arn:aws:s3:::${BUCKET}/*"]},
+    {"Sid": "AthenaForDashboard", "Effect": "Allow", "Action": ["athena:StartQueryExecution", "athena:GetQueryExecution", "athena:GetQueryResults"],
+     "Resource": "arn:aws:athena:${REGION}:${ACCOUNT}:workgroup/smogscope"},
+    {"Sid": "GlueCatalogRead", "Effect": "Allow", "Action": ["glue:GetDatabase", "glue:GetTable", "glue:GetTables", "glue:GetPartition", "glue:GetPartitions"],
+     "Resource": ["arn:aws:glue:${REGION}:${ACCOUNT}:catalog", "arn:aws:glue:${REGION}:${ACCOUNT}:database/smogscope_db", "arn:aws:glue:${REGION}:${ACCOUNT}:table/smogscope_db/*"]}
+  ]
+}

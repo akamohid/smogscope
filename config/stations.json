@@ -1,0 +1,22 @@
+{
+  "project": "smogscope",
+  "region": "us-east-1",
+  "backfill_start": "2025-06-15",
+  "cities": {
+    "Lahore": {
+      "lat": 31.52, "lon": 74.35,
+      "openaq_location_ids": [6135324, 6135351, 6135340, 6135421, 6135313]
+    },
+    "Karachi": {
+      "lat": 24.90, "lon": 67.08,
+      "openaq_location_ids": [4808325, 4837117, 4793983, 4804767, 4847173, 6135311]
+    }
+  },
+  "parameters": ["pm25", "pm10"],
+  "thresholds": {
+    "who_pm25_24h": 15,
+    "reject_rate_alert": 0.05,
+    "min_hours_per_day": 18,
+    "spike_pm25": 150
+  }
+}
